@@ -1,0 +1,96 @@
+trigger:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - '*'
+
+pr:
+  branches:
+    include:
+      - main
+  paths:
+    include:
+      - '*'
+
+variables:
+  imageName: dotnetwebapp
+  imageTag: '$(Build.BuildId)'
+  acrServiceConnection: 'ACR-SVC'             # Docker Registry service connection pointing to your ACR
+  azureSubscription: 'dotnet-svc' # Azure Resource Manager service connection for AKS access
+  resourceGroup: 'dotnetapp-rg'                    # same RG where AKS lives
+  aksClusterName: 'dotnetapp-aks'
+  k8sDeployment: 'deployment.yaml'
+  k8sService: 'service.yaml'
+  ACR_NAME: 'dotnetappacr'
+
+stages:
+  - stage: BuildAndPush
+    displayName: Build and Push Docker Image
+    jobs:
+      - job: BuildImage
+        displayName: Build & Push to ACR
+        pool:
+          vmImage: ubuntu-latest
+        steps:
+          - checkout: self
+
+          # Build Docker image
+          - task: Docker@2
+            displayName: Build image
+            inputs:
+              containerRegistry: 'ACR-SVC'
+              repository: '$(imageName)'
+              command: 'build'
+              Dockerfile: '**/Dockerfile'
+              tags: |
+                $(imageTag)
+                latest
+
+          # Push Docker image
+          - task: Docker@2
+            displayName: Push image
+            inputs:
+              containerRegistry: 'ACR-SVC'
+              repository: '$(imageName)'
+              command: 'push'
+              tags: |
+                $(imageTag)
+                latest
+
+          # Capture full image reference for downstream
+          #- task: PowerShell@2
+           # name: SetImageVar
+           # inputs:
+           #   targetType: 'inline'
+           #   script: |
+           #     $loginServer = (az acr show --name $(ACR_NAME) --resource-group $(resourceGroup) --query loginServer -o tsv)
+           #     Write-Host "##vso[task.setvariable variable=fullImage]$($loginServer)/$(imageName):$(imageTag)"
+           #   errorActionPreference: 'continue'
+           #   warningPreference: 'continue'
+           #   informationPreference: 'continue'
+           # env:
+           #   AZURE_DEVOPS_EXT_AZURE_RM_SERVICE_PRINCIPAL_KEY: $(servicePrincipalKey) # if needed for az login
+
+  - stage: Deploy
+    displayName: Deploy to AKS
+    dependsOn: BuildAndPush
+    jobs:
+     - deployment: AKSDeploy
+       displayName: Deploy to AKS
+       environment: aks
+       strategy:
+         runOnce:
+           deploy:
+            steps:
+               - checkout: self
+
+               - task: KubernetesManifest@0
+                 displayName: Deploy to AKS manifests
+                 inputs:
+                   action: 'deploy'
+                   kubernetesServiceConnection: 'AKS-SVC'
+                   namespace: 'default'
+                   manifests: '$(System.DefaultWorkingDirectory)/$(Deployment)$(System.DefaultWorkingDirectory)/$(Service)'
+                   containers: 'node-docker-sample=$(fullImage)'
